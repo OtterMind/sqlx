@@ -213,7 +213,10 @@ pub fn restrict(path: &Path, directory: bool) -> Result<()> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let user = Command::new("whoami")
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .context("cannot determine current Windows user")?;
         if !user.status.success() {
@@ -225,6 +228,7 @@ pub fn restrict(path: &Path, directory: bool) -> Result<()> {
             if directory { "(OI)(CI)" } else { "" }
         );
         let result = Command::new("icacls")
+            .creation_flags(CREATE_NO_WINDOW)
             .arg(path)
             .args(["/inheritance:r", "/grant:r", &grant])
             .output()?;
@@ -236,11 +240,25 @@ pub fn restrict(path: &Path, directory: bool) -> Result<()> {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn output(program: &str, args: &[&str]) -> Option<String> {
-    let result = Command::new(program).args(args).output().ok()?;
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let result = command.args(args).output().ok()?;
     result
         .status
         .success()
         .then(|| String::from_utf8_lossy(&result.stdout).trim().to_string())
+}
+#[cfg(all(windows, test))]
+#[test]
+fn powershell_without_console() {
+    let script = r#"Add-Type -Name Native -Namespace Probe -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'; [Probe.Native]::GetConsoleWindow().ToInt64()"#;
+    let args = ["-NoProfile", "-NonInteractive", "-Command", script];
+    assert_eq!(output("powershell", &args).as_deref(), Some("0"));
 }
 fn source(name: &str) -> Option<String> {
     let value = match name {
